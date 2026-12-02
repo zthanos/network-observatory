@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="el">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Τοπική παρακολούθηση δικτύου, spikes και ποιότητας σύνδεσης">
+  <meta name="theme-color" content="#071418">
+  <meta name="application-name" content="Network Observatory">
+  <meta property="og:title" content="Network Observatory">
+  <meta property="og:description" content="Local-first παρακολούθηση mesh/Wi‑Fi, bandwidth, latency, packet loss και RF για Ubuntu.">
+  <title>Network Observatory</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="alternate icon" href="/favicon.ico" sizes="any">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">UBUNTU · LIVE NETWORK TELEMETRY</p>
+      <h1>Network Observatory</h1>
+    </div>
+    <div class="top-actions">
+      <div class="view-switch" role="group" aria-label="Προβολή dashboard">
+        <button id="liveTab" class="view-button active" type="button">Live</button>
+        <button id="analysisTab" class="view-button" type="button">Ιστορική ανάλυση</button>
+      </div>
+      <label class="range-label" for="range">Ιστορικό</label>
+      <select id="range" aria-label="Χρονικό εύρος">
+        <option value="15">15 λεπτά</option>
+        <option value="60" selected>1 ώρα</option>
+        <option value="360">6 ώρες</option>
+        <option value="1440">24 ώρες</option>
+      </select>
+      <span class="live-pill"><span class="pulse"></span> LIVE</span>
+    </div>
+  </header>
+
+  <main>
+    <section id="warning" class="warning hidden" role="status"></section>
+
+    <div id="liveView">
+    <section id="faultBanner" class="fault-banner healthy"><div><span>FAULT ISOLATION</span><strong>Αναμονή πρώτης διάγνωσης…</strong><small></small></div><b>—</b></section>
+    <section class="card probe-card">
+      <div class="card-heading"><div><p class="section-label">ΑΝΕΞΑΡΤΗΤΑ PROBES</p><h2>Διαδρομή από το Office έως το Internet</h2></div><span id="incidentCount" class="count">0 incidents</span></div>
+      <div id="probeGrid" class="probe-grid"><div class="empty">Αναμονή μετρήσεων…</div></div>
+      <div class="discovery-row"><div><strong>Satellite discovery</strong><span id="discoveryStatus">Αναζήτηση των γνωστών MAC στο τοπικό subnet. Οι IP εμφανίζονται πρώτα ως candidates.</span></div><button id="arpDiscovery" type="button">Εύρεση IP από MAC</button></div>
+      <div id="discoveryCandidates" class="candidate-list"></div>
+      <details id="observedNeighborsPanel" class="neighbor-panel hidden"><summary>Συσκευές που απάντησαν (<span id="observedNeighborCount">0</span>)</summary><p>Διαγνωστική λίστα μόνο για αναγνώριση· δεν γίνεται αυτόματη ανάθεση IP.</p><div id="observedNeighbors" class="neighbor-list"></div></details>
+    </section>
+    <section class="card rf-card">
+      <div class="card-heading">
+        <div><p class="section-label">RF / WI‑FI ΠΕΡΙΒΑΛΛΟΝ</p><h2>Σήμα mesh από τη θέση του Office</h2><span id="rfSensorStatus" class="subtle">Αναμονή παθητικής σάρωσης…</span></div>
+        <span id="rfScanBadge" class="model-badge">SCAN WAITING</span>
+      </div>
+      <div id="rfGrid" class="rf-grid"><div class="empty">Δεν υπάρχει ακόμη RF μέτρηση.</div></div>
+      <details id="rfUnknownPanel" class="rf-unknown hidden"><summary>Unknown / unverified BSSIDs (<span id="rfUnknownCount">0</span>)</summary><div id="rfUnknownList"></div></details>
+      <p class="rf-note">Οι τιμές είναι RSSI που μετρά ο ανεξάρτητος αισθητήρας από τη θέση του Office — όχι εσωτερική backhaul telemetry των satellites. Το CONFIGURED δηλώνει ρητή αντιστοίχιση BSSID, όχι επιβεβαίωση backhaul. Ποιότητα βάσει RSSI: ≥−55 εξαιρετικό, ≥−67 καλό, ≥−75 ασθενές, χαμηλότερα πολύ ασθενές. Το Wi‑Fi παραμένει αποσυνδεδεμένο και ο driver δεν παρέχει noise floor, επομένως δεν εμφανίζεται συνθετικό SNR.</p>
+    </section>
+    <section class="hero-grid">
+      <article class="card throughput-card">
+        <div class="card-heading">
+          <div>
+            <p class="section-label">ΤΡΕΧΟΥΣΑ ΚΙΝΗΣΗ</p>
+            <h2>Συνολικό bandwidth</h2>
+          </div>
+          <div id="spikeBadge" class="spike-badge hidden">SPIKE</div>
+        </div>
+        <div class="metrics-row">
+          <div class="metric download"><span class="metric-mark"></span><div><span>Download</span><strong id="rxNow">—</strong><small>Mbps</small></div></div>
+          <div class="metric upload"><span class="metric-mark"></span><div><span>Upload</span><strong id="txNow">—</strong><small>Mbps</small></div></div>
+          <div class="metric neutral"><span class="metric-mark"></span><div><span>Όριο spike</span><strong id="thresholdNow">—</strong><small>Mbps</small></div></div>
+        </div>
+        <div class="chart-wrap"><canvas id="trafficChart" role="img" aria-label="Γράφημα download και upload"></canvas></div>
+        <div class="chart-legend"><span><i class="dot cyan"></i>Download</span><span><i class="dot violet"></i>Upload</span><span><i class="line amber"></i>Όριο spike</span></div>
+      </article>
+
+      <aside class="side-stack">
+        <article class="card health-card">
+          <div class="card-heading"><div><p class="section-label">ΔΙΑΔΡΟΜΗ ΣΥΝΔΕΣΗΣ</p><h2>Υγεία δικτύου</h2></div></div>
+          <div id="meshTopology" class="mesh-topology"><div class="empty">Αναμονή τοπολογίας…</div></div>
+          <div class="latency-grid">
+            <div><span>Gateway latency</span><strong id="gatewayPing">—</strong><small>ms</small></div>
+            <div><span>Internet latency</span><strong id="internetPing">—</strong><small>ms</small></div>
+            <div><span>Απώλειες gateway</span><strong id="gatewayLoss">—</strong><small>%</small></div>
+            <div><span>Απώλειες Internet</span><strong id="internetLoss">—</strong><small>%</small></div>
+          </div>
+        </article>
+
+        <article class="card source-card">
+          <div class="card-heading"><div><p class="section-label">ΠΡΟΕΛΕΥΣΗ ΚΙΝΗΣΗΣ</p><h2>Top εφαρμογές τώρα</h2></div></div>
+          <div id="processList" class="process-list"><div class="empty">Αναμονή δεδομένων…</div></div>
+        </article>
+      </aside>
+    </section>
+
+    <section class="lower-grid">
+      <article class="card latency-card">
+        <div class="card-heading"><div><p class="section-label">ΠΟΙΟΤΗΤΑ ΣΥΝΔΕΣΗΣ</p><h2>Latency & διακοπές</h2></div><span class="subtle">Ίδια χρονική κλίμακα</span></div>
+        <div class="chart-wrap small"><canvas id="latencyChart" role="img" aria-label="Γράφημα latency"></canvas></div>
+        <div class="chart-legend"><span><i class="dot green"></i>Satellite</span><span><i class="dot amber-fill"></i>Internet</span><span><i class="dot red"></i>Αποτυχία probe</span></div>
+      </article>
+
+      <article class="card events-card">
+        <div class="card-heading"><div><p class="section-label">ΑΥΤΟΜΑΤΗ ΑΝΙΧΝΕΥΣΗ</p><h2>Πρόσφατα spikes</h2></div><span id="eventCount" class="count">0</span></div>
+        <div id="eventList" class="event-list"><div class="empty">Δεν έχουν καταγραφεί spikes σε αυτό το διάστημα.</div></div>
+      </article>
+    </section>
+    </div>
+
+    <section id="analysisView" class="analysis-view hidden">
+      <div class="analysis-heading">
+        <div><p class="eyebrow">BEHAVIORAL BASELINE · CLASSIFICATION</p><h2>Ιστορική ανάλυση δικτύου</h2><p>Μοτίβα, αιχμές και πιθανές αιτίες από τις αποθηκευμένες μετρήσεις.</p></div>
+        <div class="analysis-controls"><label for="analysisDays">Περίοδος</label><select id="analysisDays"><option value="7">7 ημέρες</option><option value="10" selected>10 ημέρες</option><option value="14">14 ημέρες</option></select><button id="analysisRefresh" type="button">Ανανέωση</button></div>
+      </div>
+
+      <div class="analysis-summary">
+        <article class="summary-tile"><span>Συνολική κίνηση</span><strong id="sumTraffic">—</strong><small>GB</small></article>
+        <article class="summary-tile"><span>Peak bandwidth</span><strong id="sumPeak">—</strong><small>Mbps</small></article>
+        <article class="summary-tile"><span>Μέσο Internet latency</span><strong id="sumLatency">—</strong><small>ms</small></article>
+        <article class="summary-tile"><span>Internet loss</span><strong id="sumLoss">—</strong><small>%</small><em id="sumLossCoverage">legacy window</em></article>
+        <article class="summary-tile"><span>Spikes</span><strong id="sumSpikes">—</strong><small>events</small></article>
+      </div>
+
+      <div class="analysis-charts">
+        <article class="card"><div class="card-heading"><div><p class="section-label">ΑΝΑ ΗΜΕΡΑ</p><h2>Όγκος δεδομένων</h2></div><span class="subtle">GB / ημέρα</span></div><div class="analysis-canvas"><canvas id="dailyChart" aria-label="Ημερήσιος όγκος δεδομένων"></canvas></div></article>
+        <article class="card"><div class="card-heading"><div><p class="section-label">24ΩΡΟ ΠΡΟΦΙΛ</p><h2>Ώρες αιχμής</h2></div><span class="subtle">Μέσο Mbps ανά ώρα</span></div><div class="analysis-canvas"><canvas id="hourlyChart" aria-label="Μέσο bandwidth ανά ώρα"></canvas></div></article>
+      </div>
+
+      <div class="analysis-detail-grid">
+        <article class="card"><div class="card-heading"><div><p class="section-label">ΕΡΜΗΝΕΥΣΙΜΟ CLASSIFICATION</p><h2>Πιθανές αιτίες</h2></div><span class="model-badge">RULE MODEL v1</span></div><div id="diagnosisList" class="diagnosis-list"><div class="empty">Χρειάζονται περισσότερα δεδομένα.</div></div></article>
+        <article class="card"><div class="card-heading"><div><p class="section-label">ΚΑΤΑΝΑΛΩΣΗ</p><h2>Top εφαρμογές περιόδου</h2></div></div><div id="analysisApps" class="process-list"><div class="empty">Δεν υπάρχουν δεδομένα εφαρμογών.</div></div></article>
+      </div>
+
+      <article class="card correlation-card"><div class="card-heading"><div><p class="section-label">RF × NETWORK CORRELATION</p><h2>Χρονική συσχέτιση συμβάντων</h2><span id="correlationCoverage" class="subtle">Χωρίς interpolation RF · η συσχέτιση δεν αποδεικνύει αιτιότητα.</span></div><span class="model-badge">EXPLAINABLE RULES v2</span></div><div id="correlationList" class="correlation-list"><div class="empty">Δεν έχουν αναλυθεί ακόμη συμβάντα.</div></div></article>
+
+      <article class="card probe-history-card"><div class="card-heading"><div><p class="section-label">FAULT ISOLATION</p><h2>Στατιστικά ανά σημείο</h2><span id="probeWindowLabel" class="subtle">Κάθε γραμμή δείχνει το δικό της sample population.</span></div><span class="model-badge">P50 · P95 · P99 · JITTER</span></div><div id="probeStats" class="probe-stats"><div class="empty">Οι νέες μετρήσεις θα εμφανιστούν μετά την επανεκκίνηση.</div></div></article>
+      <article class="card incident-history-card"><div class="card-heading"><div><p class="section-label">INCIDENT TIMELINE</p><h2>Ιστορικό προβλημάτων & recovery</h2></div><span id="networkIncidentCount" class="count">0</span></div><div id="incidentHistory" class="event-list"><div class="empty">Δεν υπάρχουν incidents.</div></div></article>
+      <article class="card configuration-card"><div class="card-heading"><div><p class="section-label">CONTROLLED EXPERIMENTS</p><h2>Αλλαγές ρυθμίσεων & σύγκριση πριν/μετά</h2><span class="subtle">Καταγράφει τι άλλαξε· δεν αποδίδει αυτόματα αιτιότητα.</span></div><span class="model-badge">MANUAL EVENT LOG</span></div><form id="configurationEventForm" class="configuration-form"><label>Χρόνος<input id="configurationEventTs" type="datetime-local" required></label><label>Κόμβος<select id="configurationEventNode"><option>Network-wide</option><option>Living room</option><option>Bedroom</option><option>Office</option><option>Upstream router</option></select></label><label>Τύπος<select id="configurationEventType"><option value="mesh_node_relocation">Μετακίνηση mesh node</option><option value="parent_node_change">Αλλαγή parent node</option><option value="channel_change">Αλλαγή καναλιού</option><option value="channel_width_change">Αλλαγή πλάτους καναλιού</option><option value="transmit_power_change">Αλλαγή transmit power</option><option value="router_restart">Επανεκκίνηση router</option><option value="satellite_restart">Επανεκκίνηση satellite</option><option value="firmware_update">Firmware update</option><option value="hardware_replacement">Αντικατάσταση hardware</option><option value="custom">Προσαρμοσμένο event</option></select></label><label>Προηγούμενη τιμή<input id="configurationPreviousValue" maxlength="200" placeholder="προαιρετικό"></label><label>Νέα τιμή<input id="configurationNewValue" maxlength="200" placeholder="προαιρετικό"></label><label class="configuration-notes">Σημειώσεις<textarea id="configurationNotes" maxlength="1000" rows="2" placeholder="Τι ακριβώς άλλαξε και γιατί;"></textarea></label><button id="configurationSave" type="submit">Καταγραφή event</button><span id="configurationStatus" role="status"></span></form><div class="configuration-layout"><section><div class="configuration-subhead"><h3>Καταγεγραμμένα events</h3><span id="configurationEventCount" class="count">0</span></div><div id="configurationEventList" class="configuration-event-list"><div class="empty">Δεν υπάρχουν configuration events.</div></div></section><section><div class="configuration-subhead"><h3>Ισοδύναμο παράθυρο σύγκρισης</h3><label>Διάρκεια<select id="comparisonMinutes"><option value="30">30 λεπτά</option><option value="60" selected>1 ώρα</option><option value="360">6 ώρες</option><option value="1440">24 ώρες</option></select></label></div><div id="configurationComparison" class="configuration-comparison"><div class="empty">Επίλεξε «Σύγκριση» σε ένα event.</div></div></section></div></article>
+      <article class="card rf-timeline-card"><div class="card-heading"><div><p class="section-label">RF × NETWORK TIMELINE</p><h2>RSSI, latency, loss και bandwidth στον ίδιο χρόνο</h2><span id="rfTimelineWindow" class="subtle">Τα κενά RF μένουν κενά — δεν γίνεται interpolation.</span></div><span class="model-badge">SHARED TIME AXIS</span></div><div class="rf-timeline-canvas"><canvas id="rfTimelineChart" aria-label="Ιστορικό RSSI μαζί με latency, loss και bandwidth"></canvas></div><div id="rfTimelineLegend" class="rf-timeline-legend"></div><details class="rf-channel-events"><summary>Αλλαγές καναλιού <span id="rfChannelChangeCount">0</span></summary><div id="rfChannelChanges"><div class="empty">Δεν έχουν παρατηρηθεί αλλαγές καναλιού.</div></div></details><p class="rf-note">Το RSSI μετριέται από το Wi‑Fi sensor στο Office. Η χρονική συσχέτιση με latency/loss/bandwidth βοηθά τη διερεύνηση, αλλά δεν αποδεικνύει αιτιότητα ή την ποιότητα του εσωτερικού mesh backhaul.</p></article>
+      <article class="card rf-history-card"><div class="card-heading"><div><p class="section-label">RF HISTORY</p><h2>Σταθερότητα σήματος ανά radio/BSSID</h2><span id="rfHistoryWindow" class="subtle">RSSI από το αποσυνδεδεμένο Wi‑Fi sensor.</span></div><span class="model-badge">dBm · ΟΧΙ SNR</span></div><div id="rfHistoryStats" class="rf-history-stats"><div class="empty">Δεν υπάρχουν ακόμη ιστορικές RF μετρήσεις.</div></div></article>
+      <details class="card raw-probe-card"><summary>Raw probe diagnostics</summary><p>Ανεξάρτητα timestamps, addresses, status και διάρκεια εκτέλεσης. Δεν αποτελούν από μόνα τους φυσική διάγνωση.</p><div id="rawProbeResults" class="raw-probes"><div class="empty">Δεν υπάρχουν raw αποτελέσματα.</div></div></details>
+
+      <article class="card daily-ledger-card"><div class="card-heading"><div><p class="section-label">ΗΜΕΡΗΣΙΟ ΑΡΧΕΙΟ</p><h2>Σύγκριση ημερών</h2></div><span id="coverageLabel" class="subtle">—</span></div><div id="dailyLedger" class="daily-ledger"><div class="empty">Αναμονή δεδομένων…</div></div></article>
+    </section>
+  </main>
+
+  <footer><span id="lastUpdate">Αναμονή πρώτης μέτρησης…</span><span>Τα δεδομένα μένουν μόνο σε αυτόν τον υπολογιστή.</span></footer>
+  <script src="/app.js"></script>
+</body>
+</html>

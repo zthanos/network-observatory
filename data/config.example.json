@@ -1,0 +1,38 @@
+{
+  "host": "127.0.0.1",
+  "port": 8765,
+  "interface": "auto",
+  "satellite_ip": null,
+  "satellite_label": "Mesh gateway",
+  "monitor_node": "Office",
+  "mesh_nodes": [
+    {"name": "Living room", "role": "Gateway", "ip": "gateway", "mac": null, "arp_mac": null},
+    {"name": "Bedroom", "role": "Satellite", "ip": null, "mac": null, "arp_mac": null},
+    {"name": "Office", "role": "Satellite", "ip": null, "mac": null, "arp_mac": null}
+  ],
+  "internet_probe": "1.1.1.1",
+  "sample_interval_seconds": 2.0,
+  "spike_minimum_mbps": 5.0,
+  "spike_sigma": 3.0,
+  "spike_ratio": 2.5,
+  "spike_cooldown_seconds": 20.0,
+  "retention_days": 14,
+  "process_top_n": 12,
+  "wifi_sensor_interface": "auto",
+  "rf_scan_interval_seconds": 120.0,
+  "rf_bssid_mappings": [],
+  "probe_targets": [
+    {"id": "office", "name": "Office", "type": "local_satellite", "address": "mesh:Office", "enabled": true, "interval_seconds": 2, "timeout_seconds": 1.5, "warning_ms": 20, "critical_ms": 80},
+    {"id": "living", "name": "Living room", "type": "mesh_gateway", "address": "gateway", "enabled": true, "interval_seconds": 2, "timeout_seconds": 1.5, "warning_ms": 30, "critical_ms": 100},
+    {"id": "bedroom", "name": "Bedroom", "type": "local_satellite", "address": "mesh:Bedroom", "enabled": true, "interval_seconds": 2, "timeout_seconds": 1.5, "warning_ms": 20, "critical_ms": 80},
+    {"id": "cloudflare", "name": "Cloudflare", "type": "internet", "address": "1.1.1.1", "enabled": true, "interval_seconds": 2, "timeout_seconds": 1.5, "warning_ms": 100, "critical_ms": 250},
+    {"id": "google", "name": "Google DNS", "type": "internet", "address": "8.8.8.8", "enabled": true, "interval_seconds": 2, "timeout_seconds": 1.5, "warning_ms": 100, "critical_ms": 250}
+  ],
+  "active_configuration": {
+    "id": "config-a",
+    "name": "Current baseline",
+    "description": "Wireless mesh topology",
+    "connection_type": "wireless-mesh",
+    "notes": "Ubuntu monitor connected to the local network"
+  }
+}
