@@ -43,6 +43,10 @@ class Config:
     wifi_sensor_interface: str = "auto"
     rf_scan_interval_seconds: float = 120.0
     rf_bssid_mappings: list[dict] = field(default_factory=list)
+    llm_enabled: bool = False
+    llm_base_url: str = "http://127.0.0.1:11434"
+    llm_model: str = "qwen3.5:4b"
+    llm_timeout_seconds: float = 90.0
 
 
 def load_config(path: Path) -> Config:

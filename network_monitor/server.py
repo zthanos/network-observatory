@@ -13,6 +13,8 @@ from urllib.parse import parse_qs, urlparse
 from .config import load_config
 from .collector import Collector
 from .db import Database
+from .ollama_analysis import (PROMPT_VERSION, OllamaAnalyst, OllamaError,
+                              build_evidence_packet, packet_hash)
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -150,6 +152,37 @@ class Handler(BaseHTTPRequestHandler):
                                 self.server.collector.config.rf_bssid_mappings,
                             )})
             return
+        if parsed.path == "/api/ai/status":
+            config = self.server.collector.config
+            if not config.llm_enabled:
+                self.send_json({"enabled": False, "model": config.llm_model,
+                                "message": "Η τοπική AI ανάλυση είναι απενεργοποιημένη στο config."})
+                return
+            analyst = OllamaAnalyst(config.llm_base_url, config.llm_model,
+                                    config.llm_timeout_seconds)
+            self.send_json({"enabled": True, **analyst.status()})
+            return
+        if parsed.path == "/api/ai/history":
+            query = parse_qs(parsed.query)
+            limit = min(100, max(1, int(query.get("limit", ["30"])[0])))
+            self.send_json({"analyses": self.server.db.ai_analysis_history(limit)})
+            return
+        if parsed.path == "/api/ai/compare":
+            try:
+                query = parse_qs(parsed.query)
+                baseline_id = int(query.get("baseline_id", [""])[0])
+                comparison_id = int(query.get("comparison_id", [""])[0])
+                if baseline_id == comparison_id:
+                    raise ValueError("different_analysis_ids_required")
+            except (TypeError, ValueError):
+                self.send_json({"error": "invalid_analysis_ids"}, 400)
+                return
+            comparison = self.server.db.ai_analysis_comparison(baseline_id, comparison_id)
+            if comparison is None:
+                self.send_json({"error": "analysis_not_found"}, 404)
+            else:
+                self.send_json(comparison)
+            return
         self.serve_static(parsed.path)
 
     def do_POST(self) -> None:
@@ -181,6 +214,58 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"event": self.server.db.add_configuration_event(event)}, 201)
             except (ValueError, TypeError, json.JSONDecodeError) as error:
                 self.send_json({"error": str(error)}, 400)
+            return
+        if parsed.path == "/api/ai/analyze":
+            config = self.server.collector.config
+            if not config.llm_enabled:
+                self.send_json({"error": "llm_disabled",
+                                "message": "Ενεργοποίησε το llm_enabled στο data/config.json."}, 409)
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length < 0 or length > 4096:
+                    raise ValueError("invalid_body_size")
+                payload = json.loads(self.rfile.read(length) or b"{}")
+                days = min(14, max(1, int(payload.get("days", 10))))
+                force = bool(payload.get("force", False))
+                # Stable five-minute start boundaries keep equivalent evidence cacheable;
+                # the end remains the real request time so no newer sample is mislabeled.
+                until = time.time()
+                since = float(int(until // 300) * 300) - days * 86400
+                evidence = build_evidence_packet(
+                    self.server.db, since, until, config.sample_interval_seconds,
+                    config.rf_scan_interval_seconds, config.rf_bssid_mappings,
+                )
+                digest = packet_hash(evidence)
+                if not force:
+                    cached = self.server.db.cached_ai_analysis(
+                        digest, config.llm_model, PROMPT_VERSION,
+                    )
+                    if cached:
+                        self.send_json({"cached": True, **cached})
+                        return
+                analyst = OllamaAnalyst(config.llm_base_url, config.llm_model,
+                                        config.llm_timeout_seconds)
+                output = analyst.analyze(evidence)
+                analysis_id = self.server.db.add_ai_analysis(
+                    window_start=since, window_end=until, model=config.llm_model,
+                    prompt_version=PROMPT_VERSION, input_hash=digest, status="success",
+                    input_payload=evidence, output=output,
+                )
+                self.send_json({"id": analysis_id, "created_at": time.time(),
+                                "window_start": since, "window_end": until,
+                                "model": config.llm_model, "prompt_version": PROMPT_VERSION,
+                                "cached": False, "analysis": output})
+            except (ValueError, TypeError, json.JSONDecodeError) as error:
+                self.send_json({"error": "invalid_request", "message": str(error)}, 400)
+            except OllamaError as error:
+                self.server.db.add_ai_analysis(
+                    window_start=locals().get("since", time.time()),
+                    window_end=locals().get("until", time.time()), model=config.llm_model,
+                    prompt_version=PROMPT_VERSION, input_hash=locals().get("digest", "unavailable"),
+                    status="failed", input_payload=locals().get("evidence", {}), error=str(error),
+                )
+                self.send_json({"error": "ollama_error", "message": str(error)}, 503)
             return
         self.send_json({"error": "not_found"}, 404)
 

@@ -113,6 +113,20 @@
         <div class="analysis-controls"><label for="analysisDays">Περίοδος</label><select id="analysisDays"><option value="7">7 ημέρες</option><option value="10" selected>10 ημέρες</option><option value="14">14 ημέρες</option></select><button id="analysisRefresh" type="button">Ανανέωση</button></div>
       </div>
 
+      <div class="analysis-workspace">
+        <aside class="analysis-sidebar" aria-label="Πλοήγηση ιστορικής ανάλυσης">
+          <strong>Ιστορική ανάλυση</strong>
+          <nav id="analysisNavigation">
+            <button type="button" class="active" data-analysis-target="overview" aria-selected="true"><span>Σύνοψη</span><small>Baseline & χρήση</small></button>
+            <button type="button" data-analysis-target="diagnosis" aria-selected="false"><span>AI & συσχετίσεις</span><small>Ερμηνεία συμβάντων</small></button>
+            <button type="button" data-analysis-target="aihistory" aria-selected="false"><span>Ιστορικό AI</span><small>Runs & συγκρίσεις</small></button>
+            <button type="button" data-analysis-target="faults" aria-selected="false"><span>Fault isolation</span><small>Probes & incidents</small></button>
+            <button type="button" data-analysis-target="rf" aria-selected="false"><span>RF περιβάλλον</span><small>RSSI & κανάλια</small></button>
+            <button type="button" data-analysis-target="experiments" aria-selected="false"><span>Πειράματα</span><small>Αλλαγές πριν/μετά</small></button>
+          </nav>
+        </aside>
+        <div class="analysis-page-content">
+
       <div class="analysis-summary">
         <article class="summary-tile"><span>Συνολική κίνηση</span><strong id="sumTraffic">—</strong><small>GB</small></article>
         <article class="summary-tile"><span>Peak bandwidth</span><strong id="sumPeak">—</strong><small>Mbps</small></article>
@@ -131,6 +145,10 @@
         <article class="card"><div class="card-heading"><div><p class="section-label">ΚΑΤΑΝΑΛΩΣΗ</p><h2>Top εφαρμογές περιόδου</h2></div></div><div id="analysisApps" class="process-list"><div class="empty">Δεν υπάρχουν δεδομένα εφαρμογών.</div></div></article>
       </div>
 
+      <article class="card ai-analysis-card"><div class="card-heading"><div><p class="section-label">LOCAL AI ANALYST · OPTIONAL</p><h2>Επεξήγηση ιστορικών δεδομένων</h2><span class="subtle">Το Ollama συνοψίζει μόνο επαληθευμένα evidence packets· δεν αλλάζει μετρήσεις ή fault classifications.</span></div><span id="aiModelBadge" class="model-badge">OLLAMA OFF</span></div><div class="ai-analysis-actions"><div><strong id="aiStatus">Έλεγχος τοπικού Ollama…</strong><span>Η εκτέλεση γίνεται μόνο όταν πατήσεις «Ανάλυση» και δεν μπλοκάρει τον collector.</span></div><button id="aiAnalyze" type="button" disabled>Ανάλυση επιλεγμένης περιόδου</button></div><div id="aiAnalysisResult" class="ai-analysis-result"><div class="empty">Δεν έχει εκτελεστεί AI ανάλυση.</div></div></article>
+
+      <article class="card ai-history-card"><div class="card-heading"><div><p class="section-label">LOCAL AI AUDIT TRAIL</p><h2>Ιστορικό αναλύσεων & σύγκριση</h2><span class="subtle">Η σύγκριση βασίζεται στα αποθηκευμένα measurements και classifications· όχι στη λεκτική ομοιότητα των απαντήσεων.</span></div><span id="aiHistoryCount" class="count">0</span></div><div class="ai-history-layout"><section><div id="aiHistoryList" class="ai-history-list"><div class="empty">Δεν υπάρχουν αποθηκευμένες αναλύσεις.</div></div></section><section><div class="ai-compare-head"><strong>Σύγκριση δύο runs</strong><button id="aiCompare" type="button" disabled>Σύγκριση επιλεγμένων</button></div><div id="aiComparison" class="ai-comparison"><div class="empty">Επίλεξε δύο επιτυχημένες αναλύσεις.</div></div></section></div></article>
+
       <article class="card correlation-card"><div class="card-heading"><div><p class="section-label">RF × NETWORK CORRELATION</p><h2>Χρονική συσχέτιση συμβάντων</h2><span id="correlationCoverage" class="subtle">Χωρίς interpolation RF · η συσχέτιση δεν αποδεικνύει αιτιότητα.</span></div><span class="model-badge">EXPLAINABLE RULES v2</span></div><div id="correlationList" class="correlation-list"><div class="empty">Δεν έχουν αναλυθεί ακόμη συμβάντα.</div></div></article>
 
       <article class="card probe-history-card"><div class="card-heading"><div><p class="section-label">FAULT ISOLATION</p><h2>Στατιστικά ανά σημείο</h2><span id="probeWindowLabel" class="subtle">Κάθε γραμμή δείχνει το δικό της sample population.</span></div><span class="model-badge">P50 · P95 · P99 · JITTER</span></div><div id="probeStats" class="probe-stats"><div class="empty">Οι νέες μετρήσεις θα εμφανιστούν μετά την επανεκκίνηση.</div></div></article>
@@ -141,6 +159,8 @@
       <details class="card raw-probe-card"><summary>Raw probe diagnostics</summary><p>Ανεξάρτητα timestamps, addresses, status και διάρκεια εκτέλεσης. Δεν αποτελούν από μόνα τους φυσική διάγνωση.</p><div id="rawProbeResults" class="raw-probes"><div class="empty">Δεν υπάρχουν raw αποτελέσματα.</div></div></details>
 
       <article class="card daily-ledger-card"><div class="card-heading"><div><p class="section-label">ΗΜΕΡΗΣΙΟ ΑΡΧΕΙΟ</p><h2>Σύγκριση ημερών</h2></div><span id="coverageLabel" class="subtle">—</span></div><div id="dailyLedger" class="daily-ledger"><div class="empty">Αναμονή δεδομένων…</div></div></article>
+        </div>
+      </div>
     </section>
   </main>
 

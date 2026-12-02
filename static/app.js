@@ -1,7 +1,15 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const state = { history: [], events: [], probes: null, range: 60, live: null, analysis: null, analysisDays: 10, rfHistory: [], rfPayload: null, configurationEvents: [], selectedConfigurationEventId: null };
+const state = { history: [], events: [], probes: null, range: 60, live: null, analysis: null, analysisDays: 10, analysisPage: "overview", rfHistory: [], rfPayload: null, configurationEvents: [], selectedConfigurationEventId: null, aiStatusLoaded: false, aiHistory: [], selectedAIAnalyses: [] };
+const ANALYSIS_PAGE_SELECTORS = {
+  overview: [".analysis-summary", ".analysis-charts", ".analysis-detail-grid", ".daily-ledger-card"],
+  diagnosis: [".ai-analysis-card", ".correlation-card"],
+  aihistory: [".ai-history-card"],
+  faults: [".probe-history-card", ".incident-history-card", ".raw-probe-card"],
+  rf: [".rf-timeline-card", ".rf-history-card"],
+  experiments: [".configuration-card"],
+};
 const CONFIGURATION_EVENT_LABELS = {
   mesh_node_relocation: "Μετακίνηση mesh node", parent_node_change: "Αλλαγή parent node",
   channel_change: "Αλλαγή καναλιού", channel_width_change: "Αλλαγή πλάτους καναλιού",
@@ -254,7 +262,23 @@ function switchView(view) {
   document.querySelector(".range-label").classList.toggle("hidden", analysis);
   $("range").classList.toggle("hidden", analysis);
   document.querySelector(".live-pill").classList.toggle("hidden", analysis);
-  if (analysis) refreshAnalysis();
+  if (analysis) { switchAnalysisPage(state.analysisPage, false); refreshAnalysis(); }
+}
+function switchAnalysisPage(page, updateHash = true) {
+  if (!ANALYSIS_PAGE_SELECTORS[page]) page = "overview";
+  state.analysisPage = page;
+  const visible = new Set(ANALYSIS_PAGE_SELECTORS[page].flatMap((selector) => [...document.querySelectorAll(selector)]));
+  document.querySelectorAll(".analysis-page-content > *").forEach((element) => element.classList.toggle("analysis-section-hidden", !visible.has(element)));
+  document.querySelectorAll("#analysisNavigation [data-analysis-target]").forEach((button) => {
+    const active = button.dataset.analysisTarget === page;
+    button.classList.toggle("active", active); button.setAttribute("aria-selected", String(active));
+  });
+  if (updateHash && history.replaceState) history.replaceState(null, "", `#analysis-${page}`);
+  requestAnimationFrame(() => {
+    if (page === "overview" && state.analysis) renderAnalysis(state.analysis);
+    if (page === "rf" && state.rfPayload) renderRfTimeline(state.rfPayload);
+    if (page === "aihistory") refreshAIHistory();
+  });
 }
 function drawBars(canvas, items, valueKey, labelFn, color) {
   const rect = canvas.getBoundingClientRect();
@@ -283,6 +307,69 @@ function renderAnalysis(payload) {
   renderRfCorrelations(payload.rf_correlations || {});
   renderAnalysisApps(payload.applications || []); renderDailyLedger(payload.daily || []);
   renderProbeStats(payload.probe_statistics || []); renderIncidentHistory(payload.network_incidents || []);
+}
+function renderAIAnalysis(payload) {
+  const analysis = payload.analysis || {}, root = $("aiAnalysisResult");
+  const refs = (values) => (values || []).map((ref) => `<code>${escapeHtml(ref)}</code>`).join(" ");
+  const observations = analysis.observations || [], hypotheses = analysis.hypotheses || [];
+  const summary = analysis.summary || {};
+  root.innerHTML = `<header><strong>${escapeHtml(summary.text || "Χωρίς σύνοψη")}</strong><small>${refs(summary.evidence_refs)}</small><span>${escapeHtml(payload.model || "")}${payload.cached ? " · cached" : ""} · ${timelineLabel(payload.window_start)}–${timelineLabel(payload.window_end)}</span></header><div class="ai-analysis-columns"><section><h3>Παρατηρήσεις</h3>${observations.length ? `<ul>${observations.map((item) => `<li>${escapeHtml(item.text)}<small>${refs(item.evidence_refs)}</small></li>`).join("")}</ul>` : '<p>Δεν επέστρεψε τεκμηριωμένες παρατηρήσεις.</p>'}</section><section><h3>Υποθέσεις — όχι επιβεβαιωμένες αιτίες</h3>${hypotheses.length ? `<ul>${hypotheses.map((item) => `<li><b>${escapeHtml(item.confidence || "low")}</b> ${escapeHtml(item.text)}<small>${refs(item.evidence_refs)}</small>${(item.limitations || []).length ? `<em>${escapeHtml(item.limitations.join(" · "))}</em>` : ""}</li>`).join("")}</ul>` : '<p>Δεν επέστρεψε τεκμηριωμένες υποθέσεις.</p>'}</section></div><div class="ai-analysis-columns"><section><h3>Προτεινόμενοι έλεγχοι</h3>${(analysis.recommended_checks || []).length ? `<ol>${analysis.recommended_checks.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ol>` : "—"}</section><section><h3>Περιορισμοί</h3>${(analysis.limitations || []).length ? `<ul>${analysis.limitations.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>` : "—"}</section></div>`;
+}
+function renderAIHistory(payload) {
+  state.aiHistory = payload.analyses || [];
+  const root = $("aiHistoryList"); $("aiHistoryCount").textContent = state.aiHistory.length;
+  const availableIds = new Set(state.aiHistory.filter((item) => item.status === "success").map((item) => Number(item.id)));
+  state.selectedAIAnalyses = state.selectedAIAnalyses.filter((id) => availableIds.has(Number(id)));
+  if (!state.aiHistory.length) { root.innerHTML = '<div class="empty">Δεν υπάρχουν αποθηκευμένες αναλύσεις.</div>'; $("aiCompare").disabled = true; return; }
+  root.innerHTML = state.aiHistory.map((item) => {
+    const selectable = item.status === "success", selected = state.selectedAIAnalyses.includes(Number(item.id));
+    const sources = item.source_counts || {};
+    return `<label class="ai-history-item ${item.status === "success" ? "success" : "failed"}"><input type="checkbox" data-ai-analysis-id="${Number(item.id)}" ${selectable ? "" : "disabled"} ${selected ? "checked" : ""}><span><strong>#${Number(item.id)} · ${timelineLabel(item.created_at)} <b>${escapeHtml(item.status)}</b></strong><small>${escapeHtml(item.model)} · ${escapeHtml(item.prompt_version)} · ${timelineLabel(item.window_start)}–${timelineLabel(item.window_end)}</small><em>${escapeHtml(item.summary || item.error || "Χωρίς αποτέλεσμα")}</em><small>${Number(sources.network_samples || 0)} network samples · ${Number(sources.probe_samples || 0)} probe samples · ${Number(sources.incidents || 0)} incidents</small></span></label>`;
+  }).join("");
+  root.querySelectorAll("input[data-ai-analysis-id]").forEach((input) => input.addEventListener("change", () => {
+    const id = Number(input.dataset.aiAnalysisId);
+    if (input.checked && state.selectedAIAnalyses.length >= 2) { input.checked = false; return; }
+    state.selectedAIAnalyses = input.checked ? [...state.selectedAIAnalyses, id] : state.selectedAIAnalyses.filter((value) => value !== id);
+    $("aiCompare").disabled = state.selectedAIAnalyses.length !== 2;
+  }));
+  $("aiCompare").disabled = state.selectedAIAnalyses.length !== 2;
+}
+function renderAIComparison(payload) {
+  const root = $("aiComparison"), baseline = payload.baseline, comparison = payload.comparison;
+  const delta = (item) => item.delta == null ? "—" : `${item.delta > 0 ? "+" : ""}${number(item.delta, item.key === "samples" || item.key === "spikes" ? 0 : 2)}${item.unit}`;
+  const classes = payload.classifications || {};
+  root.innerHTML = `<div class="ai-comparison-meta"><span><b>Baseline #${Number(baseline.id)}</b>${timelineLabel(baseline.window_start)}–${timelineLabel(baseline.window_end)}</span><span><b>Comparison #${Number(comparison.id)}</b>${timelineLabel(comparison.window_start)}–${timelineLabel(comparison.window_end)}</span></div><div class="comparison-table"><div class="comparison-row header"><span>Μέτρηση</span><span>Baseline</span><span>Comparison</span><span>Δ</span></div>${(payload.metrics || []).map((item) => `<div class="comparison-row"><strong>${escapeHtml(item.label)}</strong><span>${number(item.baseline, item.key === "samples" || item.key === "spikes" ? 0 : 2)}${item.baseline == null ? "" : item.unit}</span><span>${number(item.comparison, item.key === "samples" || item.key === "spikes" ? 0 : 2)}${item.comparison == null ? "" : item.unit}</span><span>${delta(item)}</span></div>`).join("")}</div><div class="ai-classification-diff"><div><strong>Νέες classifications</strong>${(classes.added || []).length ? `<ul>${classes.added.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>` : "—"}</div><div><strong>Δεν εμφανίζονται πλέον</strong>${(classes.removed || []).length ? `<ul>${classes.removed.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>` : "—"}</div></div><ul class="comparison-limitations">${(payload.limitations || []).map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`;
+}
+async function refreshAIHistory() {
+  try { renderAIHistory(await getJSON("/api/ai/history?limit=30")); }
+  catch { $("aiHistoryList").innerHTML = '<div class="empty">Το ιστορικό θα είναι διαθέσιμο μετά την επανεκκίνηση.</div>'; }
+}
+async function loadAIComparison() {
+  if (state.selectedAIAnalyses.length !== 2) return;
+  const selected = state.selectedAIAnalyses.map((id) => state.aiHistory.find((item) => Number(item.id) === Number(id))).filter(Boolean).sort((a, b) => Number(a.created_at) - Number(b.created_at));
+  const root = $("aiComparison"); root.innerHTML = '<div class="empty">Υπολογίζεται η σύγκριση measurements…</div>';
+  try { renderAIComparison(await getJSON(`/api/ai/compare?baseline_id=${Number(selected[0].id)}&comparison_id=${Number(selected[1].id)}`)); }
+  catch { root.innerHTML = '<div class="empty error-text">Η σύγκριση δεν ήταν διαθέσιμη.</div>'; }
+}
+async function refreshAIStatus() {
+  try {
+    const payload = await getJSON("/api/ai/status"); state.aiStatusLoaded = true;
+    $("aiModelBadge").textContent = payload.enabled ? payload.model : "OLLAMA OFF";
+    if (!payload.enabled) { $("aiStatus").textContent = payload.message; $("aiAnalyze").disabled = true; return; }
+    if (!payload.reachable) { $("aiStatus").textContent = "Το Ollama δεν είναι διαθέσιμο στο configured local URL."; $("aiAnalyze").disabled = true; return; }
+    if (!payload.model_available) { $("aiStatus").textContent = `Το Ollama λειτουργεί, αλλά λείπει το μοντέλο ${payload.model}.`; $("aiAnalyze").disabled = true; return; }
+    $("aiStatus").textContent = `Έτοιμο για τοπική ανάλυση με ${payload.model}.`; $("aiAnalyze").disabled = false;
+  } catch { $("aiStatus").textContent = "Ο έλεγχος Ollama δεν ήταν διαθέσιμος."; $("aiAnalyze").disabled = true; }
+}
+async function runAIAnalysis() {
+  const button = $("aiAnalyze"), root = $("aiAnalysisResult"); button.disabled = true;
+  root.innerHTML = '<div class="empty">Το τοπικό μοντέλο αναλύει το evidence packet…</div>';
+  try {
+    const response = await fetch("/api/ai/analyze", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({days: state.analysisDays})});
+    const payload = await response.json(); if (!response.ok) throw new Error(payload.message || payload.error || `${response.status}`);
+    renderAIAnalysis(payload); await refreshAIHistory();
+  } catch (error) { root.innerHTML = `<div class="empty error-text">Η ανάλυση απέτυχε: ${escapeHtml(error.message)}</div>`; }
+  finally { button.disabled = false; }
 }
 function renderRfHistory(payload) {
   state.rfHistory = payload.samples || []; state.rfPayload = payload; const root = $("rfHistoryStats"); const stats = payload.statistics || [];
@@ -392,10 +479,13 @@ async function getJSON(url) { const response = await fetch(url, { cache: "no-sto
 async function refreshLive() { try { renderLive(await getJSON("/api/live")); } catch { $("warning").textContent = "Χάθηκε η σύνδεση με τον collector. Γίνεται νέα προσπάθεια…"; $("warning").classList.remove("hidden"); } }
 async function refreshHistory() { try { renderHistory(await getJSON(`/api/history?minutes=${state.range}`)); } catch (error) { console.error(error); } }
 async function refreshProbes() { try { renderProbes(await getJSON(`/api/probes?minutes=${state.range}`)); } catch (error) { console.error(error); } }
-async function refreshAnalysis() { try { const [analysis, raw, rf] = await Promise.all([getJSON(`/api/analysis?days=${state.analysisDays}`), getJSON("/api/probes/raw?minutes=60&limit=500"), getJSON(`/api/rf?minutes=${state.analysisDays * 1440}`)]); renderAnalysis(analysis); renderRawProbes(raw.results || []); renderRfHistory(rf); } catch (error) { $("diagnosisList").innerHTML = '<div class="empty">Η ανάλυση θα ενεργοποιηθεί μετά την επανεκκίνηση του collector.</div>'; console.error(error); } }
+async function refreshAnalysis() { try { const [analysis, raw, rf] = await Promise.all([getJSON(`/api/analysis?days=${state.analysisDays}`), getJSON("/api/probes/raw?minutes=60&limit=500"), getJSON(`/api/rf?minutes=${state.analysisDays * 1440}`)]); renderAnalysis(analysis); renderRawProbes(raw.results || []); renderRfHistory(rf); if (!state.aiStatusLoaded) refreshAIStatus(); } catch (error) { $("diagnosisList").innerHTML = '<div class="empty">Η ανάλυση θα ενεργοποιηθεί μετά την επανεκκίνηση του collector.</div>'; console.error(error); } }
 $("range").addEventListener("change", (event) => { state.range = Number(event.target.value); refreshHistory(); });
 $("liveTab").addEventListener("click", () => switchView("live")); $("analysisTab").addEventListener("click", () => switchView("analysis"));
+document.querySelectorAll("#analysisNavigation [data-analysis-target]").forEach((button) => button.addEventListener("click", () => switchAnalysisPage(button.dataset.analysisTarget)));
 $("analysisDays").addEventListener("change", (event) => { state.analysisDays = Number(event.target.value); refreshAnalysis(); }); $("analysisRefresh").addEventListener("click", refreshAnalysis);
+$("aiAnalyze").addEventListener("click", runAIAnalysis);
+$("aiCompare").addEventListener("click", loadAIComparison);
 $("comparisonMinutes").addEventListener("change", loadConfigurationComparison);
 function localDateTimeInputValue(date = new Date()) { return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
 $("configurationEventTs").value = localDateTimeInputValue();
@@ -432,4 +522,5 @@ $("arpDiscovery").addEventListener("click", async () => {
   } finally { button.disabled = false; }
 });
 window.addEventListener("resize", () => { if (state.analysis && !$("analysisView").classList.contains("hidden")) renderAnalysis(state.analysis); });
+const initialAnalysisPage = location.hash.startsWith("#analysis-") ? location.hash.slice(10) : "overview"; switchAnalysisPage(initialAnalysisPage, false);
 refreshLive(); refreshHistory(); refreshProbes(); setInterval(refreshLive, 2000); setInterval(refreshHistory, 10000); setInterval(refreshProbes, 10000);

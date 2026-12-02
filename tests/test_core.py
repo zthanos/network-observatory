@@ -1,3 +1,4 @@
+import json
 import tempfile
 import threading
 import time
@@ -5,6 +6,7 @@ import unittest
 import sqlite3
 from pathlib import Path
 from unittest.mock import patch
+from unittest.mock import Mock
 
 from network_monitor.collector import SpikeDetector, parse_nethogs_line, resolve_mesh_nodes
 from network_monitor.analysis import classify_incident
@@ -14,6 +16,8 @@ from network_monitor.db import Database
 from network_monitor.discovery import satellite_candidates
 from network_monitor.discovery import active_arp_candidates, observed_neighbor_rows
 from network_monitor.incidents import IncidentTracker, assess_fault
+from network_monitor.ollama_analysis import (OllamaError, build_evidence_packet,
+                                             packet_hash, validate_analysis)
 from network_monitor.probes import probe_all, resolve_targets
 from network_monitor.privacy import sanitize_application_name
 from network_monitor.rf import identify_mesh_radio, parse_iw_scan, signal_quality, update_sensor_state
@@ -688,6 +692,195 @@ class DatabaseTests(unittest.TestCase):
             self.assertEqual(legacy["samples"], 3)
             self.assertEqual(probe["samples"], 2)
             self.assertNotEqual(legacy["first_ts"], probe["first_measured_ts"])
+            db.close()
+
+
+class LocalAIAnalysisTests(unittest.TestCase):
+    def test_qwen_uses_json_mode_and_local_evidence_validation(self):
+        from network_monitor.ollama_analysis import OllamaAnalyst
+        analyst = OllamaAnalyst("http://127.0.0.1:11434", "qwen3.5:4b")
+        analyst._request = Mock(return_value={"message": {"content": json.dumps({
+            "summary": {"text": "Measured summary", "evidence_refs": ["period:summary"]},
+            "observations": [], "hypotheses": [], "recommended_checks": [], "limitations": [],
+        })}})
+        result = analyst.analyze({"evidence_catalog": [{"id": "period:summary"}]})
+        request_payload = analyst._request.call_args.args[1]
+        self.assertEqual(request_payload["format"], "json")
+        self.assertFalse(request_payload["think"])
+        self.assertEqual(result["summary"]["evidence_refs"], ["period:summary"])
+
+    def test_output_drops_claims_without_known_evidence_references(self):
+        evidence = {"evidence_catalog": [{
+            "id": "probe:living", "kind": "probe_statistics",
+            "data": {"id": "living", "name": "Living room"},
+        }]}
+        output = validate_analysis({
+            "summary": {"text": "Σύνοψη", "evidence_refs": ["probe:living"]},
+            "observations": [
+                {"text": "supported", "evidence_refs": ["probe:living"]},
+                {"text": "invented", "evidence_refs": ["missing:thing"]},
+            ],
+            "hypotheses": [{"text": "possible", "confidence": "medium",
+                             "evidence_refs": ["probe:living"], "limitations": ["correlation"]}],
+            "recommended_checks": ["check"], "limitations": ["limited"],
+        }, evidence)
+        self.assertEqual([item["text"] for item in output["observations"]], ["supported"])
+        self.assertEqual(output["hypotheses"][0]["evidence_refs"], ["probe:living"])
+
+    def test_output_requires_summary(self):
+        with self.assertRaises(OllamaError):
+            validate_analysis({"summary": {"text": "unsupported", "evidence_refs": []},
+                               "observations": [], "hypotheses": []}, {"evidence_catalog": []})
+
+    def test_semantic_validation_replaces_unsupported_fault_summary(self):
+        evidence = {"evidence_catalog": [
+            {"id": "period:summary", "kind": "measured_summary", "data": {"samples": 100}},
+            {"id": "probe:office", "kind": "probe_statistics",
+             "data": {"id": "office", "name": "Office"}},
+            {"id": "probe:living", "kind": "probe_statistics",
+             "data": {"id": "living", "name": "Living room"}},
+            {"id": "probe:bedroom", "kind": "probe_statistics",
+             "data": {"id": "bedroom", "name": "Bedroom"}},
+            {"id": "incident:618", "kind": "classified_incident", "data": {
+                "fault_domain": "mesh_backhaul", "classification": "Wireless mesh backhaul latency",
+                "affected_targets": ["bedroom", "living"],
+            }},
+        ]}
+        output = validate_analysis({
+            "summary": {
+                "text": "Το Office ήταν υγιές, ενώ Living room και Bedroom είχαν απώλειες· "
+                        "τα δεδομένα δείχνουν πρόβλημα στο backhaul.",
+                "evidence_refs": ["period:summary", "probe:office"],
+            },
+            "observations": [{
+                "text": "Το Bedroom και το Living room είχαν καθυστέρηση.",
+                "evidence_refs": ["probe:living"],
+            }],
+            "hypotheses": [{
+                "text": "Το rule engine ταξινόμησε πιθανή αστάθεια mesh backhaul.",
+                "confidence": "medium", "evidence_refs": ["incident:618"],
+                "limitations": ["Δεν αποτελεί απόδειξη φυσικής αιτίας."],
+            }],
+            "recommended_checks": [], "limitations": [],
+        }, evidence)
+        self.assertNotIn("backhaul", output["summary"]["text"].lower())
+        self.assertEqual(output["observations"], [])
+        self.assertEqual(len(output["hypotheses"]), 1)
+        self.assertIn("αντικαταστάθηκε", output["limitations"][-1])
+
+    def test_semantic_validation_keeps_supported_backhaul_claim(self):
+        evidence = {"evidence_catalog": [
+            {"id": "incident:618", "kind": "classified_incident", "data": {
+                "fault_domain": "mesh_backhaul", "classification": "Wireless mesh backhaul latency",
+                "affected_targets": ["bedroom", "living"],
+            }},
+        ]}
+        output = validate_analysis({
+            "summary": {
+                "text": "Το rule engine ταξινόμησε πιθανό mesh backhaul συμβάν για Bedroom και Living.",
+                "evidence_refs": ["incident:618"],
+            },
+            "observations": [], "hypotheses": [],
+            "recommended_checks": [], "limitations": [],
+        }, evidence)
+        self.assertIn("backhaul", output["summary"]["text"])
+
+    def test_inferred_fault_domain_is_non_causal_and_at_most_medium_confidence(self):
+        evidence = {"evidence_catalog": [
+            {"id": "incident:618", "kind": "classified_incident", "data": {
+                "fault_domain": "mesh_backhaul", "classification": "Wireless mesh backhaul latency",
+                "affected_targets": ["living"],
+            }},
+        ]}
+        output = validate_analysis({
+            "summary": {"text": "Το rule engine ταξινόμησε πιθανό backhaul συμβάν.",
+                        "evidence_refs": ["incident:618"]},
+            "observations": [{
+                "text": "Το πρόβλημα περιορίζεται στο wireless backhaul.",
+                "evidence_refs": ["incident:618"],
+            }],
+            "hypotheses": [{
+                "text": "Το ασταθές wireless mesh backhaul προκαλεί αυξημένο latency στο Living.",
+                "confidence": "high", "evidence_refs": ["incident:618"],
+                "limitations": ["Δεν υπάρχει άμεση μέτρηση backhaul."],
+            }],
+            "recommended_checks": [], "limitations": [],
+        }, evidence)
+        self.assertEqual(output["observations"], [])
+        self.assertEqual(output["hypotheses"][0]["confidence"], "medium")
+        self.assertNotIn("προκαλεί", output["hypotheses"][0]["text"])
+        self.assertIn("ενδέχεται", output["hypotheses"][0]["text"])
+
+    def test_evidence_packet_and_cache_are_separate_from_measurements(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "test.db")
+            now = time.time()
+            db.add_sample({"ts": now, "rx_mbps": 1, "tx_mbps": .2,
+                           "gateway_ms": 3, "gateway_ok": True,
+                           "internet_ms": 20, "internet_ok": True}, [])
+            target = {"id": "cloudflare", "name": "Cloudflare", "type": "internet",
+                      "address": "1.1.1.1", "resolved_address": "1.1.1.1", "enabled": True,
+                      "warning_ms": 100, "critical_ms": 250}
+            db.sync_targets([target])
+            db.add_probe_samples(now, [{**target, "status": "success", "latency_ms": 20}], "test")
+            packet = build_evidence_packet(db, now - 60, now + 1, 2, 120, [])
+            self.assertEqual(packet["source_counts"]["network_samples"], 1)
+            self.assertEqual(packet["source_counts"]["probe_samples"], 1)
+            self.assertIn("probe:cloudflare", {item["id"] for item in packet["evidence_catalog"]})
+            digest = packet_hash(packet)
+            db.add_ai_analysis(window_start=now - 60, window_end=now, model="test:1b",
+                               prompt_version="v1", input_hash=digest, status="success",
+                               input_payload=packet, output={"summary": "local result"})
+            cached = db.cached_ai_analysis(digest, "test:1b", "v1")
+            self.assertEqual(cached["analysis"]["summary"], "local result")
+            self.assertNotIn("input_json", cached)
+            self.assertEqual(len(db.history(0)), 1)
+            db.close()
+
+    def test_ai_history_and_comparison_use_measurements_not_llm_wording(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = Database(Path(directory) / "test.db")
+            baseline_packet = {
+                "source_counts": {"network_samples": 100, "incidents": 1},
+                "evidence_catalog": [
+                    {"id": "period:summary", "kind": "measured_summary",
+                     "data": {"samples": 100, "coverage_hours": 2, "total_gb": 1,
+                              "peak_mbps": 10, "internet_ms": 20, "internet_loss_pct": 1,
+                              "spikes": 2}},
+                    {"id": "incident:1", "kind": "classified_incident",
+                     "data": {"classification": "Possible congestion"}},
+                ],
+            }
+            comparison_packet = {
+                "source_counts": {"network_samples": 120, "incidents": 1},
+                "evidence_catalog": [
+                    {"id": "period:summary", "kind": "measured_summary",
+                     "data": {"samples": 120, "coverage_hours": 2.5, "total_gb": 1.5,
+                              "peak_mbps": 18, "internet_ms": 35, "internet_loss_pct": 3,
+                              "spikes": 4}},
+                    {"id": "incident:2", "kind": "classified_incident",
+                     "data": {"classification": "Wireless mesh backhaul latency"}},
+                ],
+            }
+            output = {"summary": {"text": "LLM wording", "evidence_refs": ["period:summary"]},
+                      "observations": [], "hypotheses": []}
+            first = db.add_ai_analysis(window_start=100, window_end=200, model="test:1b",
+                                       prompt_version="v1", input_hash="first", status="success",
+                                       input_payload=baseline_packet, output=output)
+            second = db.add_ai_analysis(window_start=150, window_end=250, model="test:1b",
+                                        prompt_version="v2", input_hash="second", status="success",
+                                        input_payload=comparison_packet, output=output)
+            history = db.ai_analysis_history()
+            self.assertEqual([item["id"] for item in history], [second, first])
+            self.assertNotIn("input_payload", history[0])
+            comparison = db.ai_analysis_comparison(first, second)
+            peak = next(item for item in comparison["metrics"] if item["key"] == "peak_mbps")
+            self.assertEqual(peak["delta"], 8)
+            self.assertEqual(comparison["classifications"]["added"],
+                             ["Wireless mesh backhaul latency"])
+            self.assertEqual(comparison["classifications"]["removed"],
+                             ["Possible congestion"])
+            self.assertEqual(comparison["window_overlap_pct"], 50)
             db.close()
 
 

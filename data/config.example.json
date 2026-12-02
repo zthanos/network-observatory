@@ -21,6 +21,10 @@
   "wifi_sensor_interface": "auto",
   "rf_scan_interval_seconds": 120.0,
   "rf_bssid_mappings": [],
+  "llm_enabled": false,
+  "llm_base_url": "http://127.0.0.1:11434",
+  "llm_model": "qwen3.5:4b",
+  "llm_timeout_seconds": 90.0,
   "probe_targets": [
     {"id": "office", "name": "Office", "type": "local_satellite", "address": "mesh:Office", "enabled": true, "interval_seconds": 2, "timeout_seconds": 1.5, "warning_ms": 20, "critical_ms": 80},
     {"id": "living", "name": "Living room", "type": "mesh_gateway", "address": "gateway", "enabled": true, "interval_seconds": 2, "timeout_seconds": 1.5, "warning_ms": 30, "critical_ms": 100},

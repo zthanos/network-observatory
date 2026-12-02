@@ -74,6 +74,13 @@ python3 -m unittest discover -s tests -v
 πρώτο στάδιο· anomaly detection ή supervised ML έχει νόημα αφού συγκεντρωθούν
 περισσότερες εβδομάδες και επιβεβαιωμένα labels.
 
+Οι προαιρετικές τοπικές αναλύσεις Ollama διατηρούνται στο ίδιο SQLite audit trail
+μαζί με το ακριβές evidence packet, το μοντέλο και την prompt version. Η σελίδα
+**Ιστορικό AI** επιτρέπει επιλογή δύο επιτυχημένων runs και συγκρίνει τα πραγματικά
+measurements, τα sample populations και τις rule-engine classifications. Δεν
+αντιμετωπίζει αλλαγές στη διατύπωση του LLM ως αλλαγές στην κατάσταση του δικτύου
+και επισημαίνει όταν τα χρονικά παράθυρα επικαλύπτονται.
+
 ## Phase 2: fault isolation
 
 Μετά την επανεκκίνηση, το πρόγραμμα κάνει ανεξάρτητα probes προς τα configured
@@ -142,3 +149,34 @@ contradictory evidence, οι σχετικές μετρήσεις, freshness, con
 Η κατηγορία «weak wireless backhaul» ενεργοποιείται μόνο για BSSID που έχει
 δηλωθεί ρητά ως `network_role: backhaul`. Κάθε αποτέλεσμα είναι χρονική
 συσχέτιση και όχι απόδειξη αιτιότητας.
+
+## Προαιρετική τοπική AI ανάλυση με Ollama
+
+Το historical view μπορεί προαιρετικά να ζητήσει επεξήγηση των ήδη υπολογισμένων
+μετρήσεων από τοπικό Ollama. Το LLM δεν συμμετέχει στον collector, δεν αλλάζει
+μετρήσεις και δεν αντικαθιστά τους explicit-evidence κανόνες fault isolation.
+Λαμβάνει μόνο συμπαγές evidence packet με συγκεντρωτικά metrics, monitoring
+coverage και σταθερά evidence IDs. Η structured JSON απάντηση επικυρώνεται και
+ισχυρισμοί χωρίς γνωστό evidence reference απορρίπτονται.
+
+Με εγκατεστημένο Ollama:
+
+```bash
+ollama pull qwen3.5:4b
+```
+
+Ενεργοποίησε στο προσωπικό `data/config.json` και επανεκκίνησε την εφαρμογή:
+
+```json
+{
+  "llm_enabled": true,
+  "llm_base_url": "http://127.0.0.1:11434",
+  "llm_model": "qwen3.5:4b",
+  "llm_timeout_seconds": 90
+}
+```
+
+Η παραγωγή ξεκινά μόνο από το κουμπί **Ανάλυση επιλεγμένης περιόδου**. Τα
+αποτελέσματα αποθηκεύονται σε ξεχωριστό πίνακα SQLite μαζί με model, prompt
+version, χρονικό παράθυρο και hash εισόδου. Αποτυχημένες ή απενεργοποιημένες AI
+κλήσεις δεν επηρεάζουν τη συλλογή δεδομένων.

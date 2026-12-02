@@ -92,6 +92,14 @@ CREATE TABLE IF NOT EXISTS configuration_events (
     created_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS configuration_events_ts ON configuration_events(ts DESC);
+CREATE TABLE IF NOT EXISTS ai_analyses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, created_at REAL NOT NULL,
+    window_start REAL NOT NULL, window_end REAL NOT NULL,
+    model TEXT NOT NULL, prompt_version TEXT NOT NULL, input_hash TEXT NOT NULL,
+    status TEXT NOT NULL, input_json TEXT NOT NULL, output_json TEXT, error TEXT
+);
+CREATE INDEX IF NOT EXISTS ai_analyses_lookup
+    ON ai_analyses(input_hash,model,prompt_version,status,created_at DESC);
 """
 
 
@@ -157,6 +165,136 @@ class Database:
         if conn is not None:
             conn.close()
             self._local.conn = None
+
+    def cached_ai_analysis(self, input_hash: str, model: str,
+                           prompt_version: str) -> dict[str, Any] | None:
+        row = self.connection().execute(
+            """SELECT * FROM ai_analyses
+               WHERE input_hash=? AND model=? AND prompt_version=? AND status='success'
+               ORDER BY created_at DESC LIMIT 1""",
+            (input_hash, model, prompt_version),
+        ).fetchone()
+        if row is None:
+            return None
+        item = dict(row)
+        item["analysis"] = json.loads(item.pop("output_json") or "{}")
+        item.pop("input_json", None)
+        return item
+
+    def add_ai_analysis(self, *, window_start: float, window_end: float, model: str,
+                        prompt_version: str, input_hash: str, status: str,
+                        input_payload: dict[str, Any], output: dict[str, Any] | None = None,
+                        error: str | None = None) -> int:
+        cursor = self.connection().execute(
+            """INSERT INTO ai_analyses
+               (created_at,window_start,window_end,model,prompt_version,input_hash,
+                status,input_json,output_json,error)
+               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (time.time(), window_start, window_end, model, prompt_version, input_hash,
+             status, json.dumps(input_payload, ensure_ascii=False, separators=(",", ":")),
+             json.dumps(output, ensure_ascii=False, separators=(",", ":")) if output else None,
+             error[:1000] if error else None),
+        )
+        self.connection().commit()
+        return int(cursor.lastrowid)
+
+    @staticmethod
+    def _ai_row(row: sqlite3.Row, include_input: bool = False) -> dict[str, Any]:
+        item = dict(row)
+        output = json.loads(item.pop("output_json") or "{}")
+        input_payload = json.loads(item.pop("input_json") or "{}")
+        item["analysis"] = output
+        item["summary"] = (output.get("summary") or {}).get("text")
+        item["observation_count"] = len(output.get("observations") or [])
+        item["hypothesis_count"] = len(output.get("hypotheses") or [])
+        item["source_counts"] = input_payload.get("source_counts") or {}
+        if include_input:
+            item["input_payload"] = input_payload
+        return item
+
+    def ai_analysis_history(self, limit: int = 30) -> list[dict[str, Any]]:
+        rows = self.connection().execute(
+            "SELECT * FROM ai_analyses ORDER BY created_at DESC LIMIT ?",
+            (min(100, max(1, limit)),),
+        ).fetchall()
+        return [self._ai_row(row) for row in rows]
+
+    def ai_analysis_comparison(self, baseline_id: int,
+                               comparison_id: int) -> dict[str, Any] | None:
+        rows = self.connection().execute(
+            "SELECT * FROM ai_analyses WHERE id IN (?, ?)",
+            (baseline_id, comparison_id),
+        ).fetchall()
+        by_id = {int(row["id"]): self._ai_row(row, include_input=True) for row in rows}
+        if baseline_id not in by_id or comparison_id not in by_id:
+            return None
+        baseline, comparison = by_id[baseline_id], by_id[comparison_id]
+
+        def period_summary(item: dict[str, Any]) -> dict[str, Any]:
+            catalog = item["input_payload"].get("evidence_catalog") or []
+            entry = next((value for value in catalog
+                          if value.get("id") == "period:summary"), {})
+            return entry.get("data") if isinstance(entry.get("data"), dict) else {}
+
+        def classifications(item: dict[str, Any]) -> list[str]:
+            values = set()
+            for entry in item["input_payload"].get("evidence_catalog") or []:
+                if entry.get("kind") != "classified_incident":
+                    continue
+                data = entry.get("data") if isinstance(entry.get("data"), dict) else {}
+                label = str(data.get("classification") or data.get("fault_domain") or "").strip()
+                if label:
+                    values.add(label)
+            return sorted(values)
+
+        first_summary, second_summary = period_summary(baseline), period_summary(comparison)
+        metric_specs = (
+            ("samples", "Network samples", ""),
+            ("coverage_hours", "Πραγματική κάλυψη", " h"),
+            ("total_gb", "Όγκος κίνησης", " GB"),
+            ("peak_mbps", "Peak bandwidth", " Mbps"),
+            ("gateway_ms", "Gateway latency", " ms"),
+            ("internet_ms", "Internet latency", " ms"),
+            ("gateway_loss_pct", "Απώλειες gateway", "%"),
+            ("internet_loss_pct", "Απώλειες Internet", "%"),
+            ("spikes", "Spikes", ""),
+        )
+        metrics = []
+        for key, label, unit in metric_specs:
+            left, right = first_summary.get(key), second_summary.get(key)
+            delta = (float(right) - float(left)
+                     if isinstance(left, (int, float)) and isinstance(right, (int, float)) else None)
+            metrics.append({"key": key, "label": label, "unit": unit,
+                            "baseline": left, "comparison": right, "delta": delta})
+
+        first_classes, second_classes = classifications(baseline), classifications(comparison)
+        overlap = max(0.0, min(float(baseline["window_end"]), float(comparison["window_end"])) -
+                      max(float(baseline["window_start"]), float(comparison["window_start"])))
+        shorter = max(1.0, min(float(baseline["window_end"]) - float(baseline["window_start"]),
+                               float(comparison["window_end"]) - float(comparison["window_start"])))
+        limitations = [
+            "Η σύγκριση είναι περιγραφική και δεν αποδεικνύει ότι μια αλλαγή προκάλεσε τη διαφορά.",
+            "Οι μεταβολές υπολογίζονται από τα αποθηκευμένα measurements, όχι από τη διατύπωση του LLM.",
+        ]
+        overlap_pct = 100 * overlap / shorter
+        if overlap_pct > 0:
+            limitations.append(
+                f"Τα δύο χρονικά παράθυρα επικαλύπτονται κατά {overlap_pct:.1f}%, άρα δεν είναι ανεξάρτητα."
+            )
+        if baseline["model"] != comparison["model"] or baseline["prompt_version"] != comparison["prompt_version"]:
+            limitations.append("Διαφέρει το μοντέλο ή η prompt version· οι λεκτικές αναλύσεις δεν είναι άμεσα συγκρίσιμες.")
+        for item in (baseline, comparison):
+            item.pop("input_payload", None)
+        return {
+            "baseline": baseline, "comparison": comparison, "metrics": metrics,
+            "classifications": {
+                "baseline": first_classes, "comparison": second_classes,
+                "added": sorted(set(second_classes) - set(first_classes)),
+                "removed": sorted(set(first_classes) - set(second_classes)),
+            },
+            "window_overlap_pct": overlap_pct,
+            "limitations": limitations,
+        }
 
     def add_sample(self, sample: dict[str, Any], processes: list[dict[str, Any]]) -> None:
         conn = self.connection()
